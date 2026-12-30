@@ -17,7 +17,7 @@ jobs:
   package:
     name: Build ad-hoc signed iOS IPA
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
@@ -51,6 +51,9 @@ jobs:
           sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
           [[ -d "$sdk_path" ]]
           printf 'iOS SDK: %s (%s)\n' "$sdk_version" "$sdk_path" | tee "$RUNNER_TEMP/ios-sdk.txt"
+
+      - name: Parse native Swift presentation before release linking
+        run: xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -parse iosApp/iosApp.swift
 
       - name: Build release Kotlin framework
         run: ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-configuration-cache
