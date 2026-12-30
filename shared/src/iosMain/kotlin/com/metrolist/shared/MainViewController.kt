@@ -75,6 +75,7 @@ import com.metrolist.shared.musiclink.PendingPlaylistImport
 import com.metrolist.shared.network.OfflineModeGuard
 import com.metrolist.shared.network.createHttpClient
 import com.metrolist.shared.playback.IosMemoryPressure
+import com.metrolist.shared.playback.IosNativeMiniPlayerBridge
 import com.metrolist.shared.playback.IosPlaybackController
 import com.metrolist.shared.playback.IosPlayerPlatformServices
 import com.metrolist.shared.playback.MusicPlayer
@@ -289,6 +290,10 @@ private fun MetrolistIOSContent() {
                 musicVideoResolver = koin.get(),
             )
         }
+    DisposableEffect(playbackController) {
+        IosNativeMiniPlayerBridge.bind(playbackController)
+        onDispose { IosNativeMiniPlayerBridge.unbind(playbackController) }
+    }
     IosDiscordPresenceEffect(playbackController.state, player.playbackSpeed, playbackController.externalReportingEnabled) {
         playbackController.guestLocked
     }
@@ -682,6 +687,9 @@ private fun MetrolistIOSContent() {
                     database = database,
                     initialSettingsPage = initialSettingsPage,
                     playbackController = playbackController,
+                    nativePlayerPresentation = IosNativeMiniPlayerBridge.nativePresentation,
+                    onNativePlayerBoundsChanged = IosNativeMiniPlayerBridge::updateMiniPlayerBounds,
+                    onNativePlayerVisibilityChanged = IosNativeMiniPlayerBridge::setMiniPlayerVisible,
                     listenTogetherManager = listenTogetherManager,
                     deviceConnectManager = deviceConnectManager,
                     playerServices = playerServices,

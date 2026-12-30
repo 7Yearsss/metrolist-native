@@ -127,6 +127,7 @@ ios-sim-run:
 	./scripts/build_ios.sh --sim --run
 
 ios-test:
+	python3 scripts/test_ios_native_player_contract.py
 	@echo "Testing iOS App Swift syntax integrity..."
 	find iosApp -name "*.swift" -print0 | xargs -0 xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios15.0-simulator -parse
 	@echo "All iOS Swift files verified successfully."

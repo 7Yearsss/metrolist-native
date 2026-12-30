@@ -181,32 +181,273 @@ private final class SentryConsentObserver: NSObject, @unchecked Sendable {
 
 private struct AppHostView: View {
     @State private var statusBarHidden = false
+    @State private var playerExpanded = false
+    @Namespace private var artworkTransition
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ComposeView()
-            .ignoresSafeArea()
-            .statusBarHidden(statusBarHidden)
-            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("com.metrolist.statusBarVisibilityChanged"))) { notification in
-                statusBarHidden = (notification.object as? NSNumber)?.boolValue ?? false
-            }
-            .onOpenURL { url in
-                // The recognizer widget opens this link because recording needs the app in the foreground.
-                // Links from anywhere else only open the app.
-                if url.scheme == "metrolist", url.host == "recognize" {
-                    guard IosWidgets.shared.isRecognizeLink(url: url.absoluteString) else { return }
-                    IosRecognitionWidget.shared.showListening()
-                    Task {
-                        let message = await IosRecognitionManager.shared.recognize()
-                        IosRecognitionWidget.shared.showResult(message: message)
-                    }
-                    return
+        ZStack(alignment: .bottom) {
+            ComposeView()
+                .ignoresSafeArea()
+                .statusBarHidden(statusBarHidden)
+                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("com.metrolist.statusBarVisibilityChanged"))) { notification in
+                    statusBarHidden = (notification.object as? NSNumber)?.boolValue ?? false
                 }
-                MainViewControllerKt.handleOpenUrl(url: url.absoluteString)
+                .onOpenURL { url in
+                    // The recognizer widget opens this link because recording needs the app in the foreground.
+                    // Links from anywhere else only open the app.
+                    if url.scheme == "metrolist", url.host == "recognize" {
+                        guard IosWidgets.shared.isRecognizeLink(url: url.absoluteString) else { return }
+                        IosRecognitionWidget.shared.showListening()
+                        Task {
+                            let message = await IosRecognitionManager.shared.recognize()
+                            IosRecognitionWidget.shared.showResult(message: message)
+                        }
+                        return
+                    }
+                    MainViewControllerKt.handleOpenUrl(url: url.absoluteString)
+                }
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    guard let url = activity.webpageURL else { return }
+                    MainViewControllerKt.handleOpenUrl(url: url.absoluteString)
+                }
+
+            GeometryReader { geometry in
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                    let snapshot = IosNativeMiniPlayerBridge.shared.snapshot()
+                    if snapshot.isNativePresented, snapshot.hasSong,
+                       (snapshot.isMiniPlayerVisible || playerExpanded) {
+                        if playerExpanded {
+                            NativeNowPlayingView(snapshot: snapshot, artworkTransition: artworkTransition, onCollapse: {
+                                playerExpanded = false
+                            }, onUseCompose: {
+                                playerExpanded = false
+                                IosNativeMiniPlayerBridge.shared.setNativePresented(presented: false)
+                            })
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else if snapshot.boundsWidth > 1, snapshot.boundsHeight > 1 {
+                            NativeMiniPlayerView(snapshot: snapshot, artworkTransition: artworkTransition) {
+                                playerExpanded = true
+                            } onUseCompose: {
+                                IosNativeMiniPlayerBridge.shared.setNativePresented(presented: false)
+                            }
+                            .frame(width: CGFloat(snapshot.boundsWidth), height: CGFloat(snapshot.boundsHeight))
+                            .position(
+                                x: CGFloat(snapshot.boundsX + snapshot.boundsWidth / 2),
+                                y: CGFloat(snapshot.boundsY + snapshot.boundsHeight / 2)
+                            )
+                            .transition(.opacity)
+                        }
+                    }
+                }
             }
-            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-                guard let url = activity.webpageURL else { return }
-                MainViewControllerKt.handleOpenUrl(url: url.absoluteString)
+            .ignoresSafeArea()
+            .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88), value: playerExpanded)
+        }
+    }
+}
+
+private struct NativeMiniPlayerView: View {
+    let snapshot: IosNativeMiniPlayerSnapshot
+    let artworkTransition: Namespace.ID
+    let onExpand: () -> Void
+    let onUseCompose: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 10) {
+            NativeArtwork(url: snapshot.artworkUrl, size: 48)
+                .matchedGeometryEffect(id: "native-player-artwork", in: artworkTransition)
+            Button(action: onExpand) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(snapshot.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(snapshot.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Now playing, \(snapshot.title), \(snapshot.artist)")
+            Button(action: onUseCompose) {
+                Image(systemName: "rectangle.stack")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 36, height: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Use Compose player")
+            Button { IosNativeMiniPlayerBridge.shared.togglePlayback() } label: {
+                Image(systemName: snapshot.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 44, height: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(snapshot.isPlaying ? "Pause" : "Play")
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .secondarySystemBackground).opacity(0.96))
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.9), value: snapshot.songId)
+    }
+}
+
+private struct NativeNowPlayingView: View {
+    let snapshot: IosNativeMiniPlayerSnapshot
+    let artworkTransition: Namespace.ID
+    let onCollapse: () -> Void
+    let onUseCompose: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dismissOffset: CGFloat = 0
+    @State private var seekPosition: Double = 0
+    @State private var scrubbingSongID: String?
+
+    private var duration: Double { Double(max(snapshot.durationMs, 1)) }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            GeometryReader { geometry in
+                if let url = snapshot.artworkUrl.flatMap({ URL(string: $0) }) {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill().blur(radius: 36)
+                    } placeholder: {
+                        Color.black
+                    }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+                }
+            }
+            LinearGradient(
+                colors: [Color.black.opacity(0.3), Color.black.opacity(0.72), Color.black],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                HStack {
+                    Button(action: onCollapse) {
+                        Image(systemName: "chevron.down").font(.headline).frame(width: 44, height: 36)
+                    }
+                    .accessibilityLabel("Collapse player")
+                    Spacer()
+                    Text("NOW PLAYING").font(.caption2.weight(.bold)).tracking(1.5).foregroundStyle(.white.opacity(0.7))
+                    Spacer()
+                    Button(action: onUseCompose) {
+                        Image(systemName: "rectangle.stack").font(.caption.weight(.semibold)).frame(width: 44, height: 36)
+                    }
+                    .accessibilityLabel("Use Compose player")
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                Capsule()
+                    .fill(.white.opacity(0.45))
+                    .frame(width: 34, height: 4)
+                    .frame(height: 18)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 8).onChanged { value in
+                        dismissOffset = max(0, value.translation.height)
+                    }.onEnded { value in
+                        if value.translation.height > 120 {
+                            dismissOffset = 0
+                            onCollapse()
+                        } else {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)) {
+                                dismissOffset = 0
+                            }
+                        }
+                    })
+                    .accessibilityHidden(true)
+                Spacer(minLength: 16)
+                NativeArtwork(url: snapshot.artworkUrl, size: 0)
+                    .frame(maxWidth: 440)
+                    .aspectRatio(1, contentMode: .fit)
+                    .matchedGeometryEffect(id: "native-player-artwork", in: artworkTransition)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .padding(.horizontal, 30)
+                    .accessibilityLabel("Artwork for \(snapshot.title)")
+                Spacer(minLength: 20)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(snapshot.title).font(.title2.weight(.bold)).lineLimit(2)
+                    Text(snapshot.artist).font(.body).foregroundStyle(.white.opacity(0.72)).lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 28)
+                Slider(value: Binding(
+                    get: { scrubbingSongID == snapshot.songId ? seekPosition : Double(snapshot.positionMs) },
+                    set: { seekPosition = $0 }
+                ), in: 0...duration, onEditingChanged: { editing in
+                    if editing {
+                        scrubbingSongID = snapshot.songId
+                        seekPosition = Double(snapshot.positionMs)
+                    } else {
+                        let songID = scrubbingSongID
+                        let target = Int64(seekPosition)
+                        scrubbingSongID = nil
+                        if let songID, songID == snapshot.songId {
+                            IosNativeMiniPlayerBridge.shared.commitSeek(songId: songID, positionMs: target)
+                        }
+                    }
+                })
+                .tint(.white)
+                .padding(.horizontal, 24)
+                .accessibilityLabel("Playback position")
+                .accessibilityValue("\(Int(snapshot.positionMs / 1000)) of \(Int(snapshot.durationMs / 1000)) seconds")
+                HStack {
+                    Text(Self.time(snapshot.positionMs)); Spacer(); Text(Self.time(snapshot.durationMs))
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.64)).padding(.horizontal, 30)
+                HStack(spacing: 34) {
+                    Button { IosNativeMiniPlayerBridge.shared.skipPrevious() } label: {
+                        Image(systemName: "backward.end.fill").font(.title2).frame(width: 48, height: 56)
+                    }.disabled(!snapshot.canSkipPrevious).accessibilityLabel("Previous track")
+                    Button { IosNativeMiniPlayerBridge.shared.togglePlayback() } label: {
+                        Image(systemName: snapshot.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 25, weight: .bold)).frame(width: 68, height: 68)
+                            .background(.white.opacity(0.16), in: Circle())
+                    }.accessibilityLabel(snapshot.isPlaying ? "Pause" : "Play")
+                    Button { IosNativeMiniPlayerBridge.shared.skipNext() } label: {
+                        Image(systemName: "forward.end.fill").font(.title2).frame(width: 48, height: 56)
+                    }.disabled(!snapshot.canSkipNext).accessibilityLabel("Next track")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+                .padding(.top, 12)
+                Spacer(minLength: 24)
+            }
+            .padding(.top, 54)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .offset(y: dismissOffset)
+        .contentShape(Rectangle())
+        .onChange(of: snapshot.songId) { _ in scrubbingSongID = nil }
+    }
+
+    private static func time(_ milliseconds: Int64) -> String {
+        let seconds = max(0, milliseconds / 1000)
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+private struct NativeArtwork: View {
+    let url: String?
+    let size: CGFloat
+
+    var body: some View {
+        AsyncImage(url: url.flatMap({ URL(string: $0) })) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.quaternary)
+                .overlay(Image(systemName: "music.note").font(.title2).foregroundStyle(.secondary))
+        }
+        .frame(width: size == 0 ? nil : size, height: size == 0 ? nil : size)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: size < 80 ? 12 : 20, style: .continuous))
+        .accessibilityHidden(size < 80)
     }
 }
 

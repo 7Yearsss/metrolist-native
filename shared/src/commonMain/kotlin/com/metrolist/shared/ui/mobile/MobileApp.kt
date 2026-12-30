@@ -339,6 +339,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -405,7 +406,11 @@ fun MobileApp(
         onComplete: () -> Unit,
         onTokenLogin: () -> Unit,
     ) -> Unit,
+    nativePlayerPresentation: StateFlow<Boolean>? = null,
+    onNativePlayerBoundsChanged: ((Double, Double, Double, Double) -> Unit)? = null,
+    onNativePlayerVisibilityChanged: ((Boolean) -> Unit)? = null,
 ) {
+    val nativePlayerPresentationActive by (nativePlayerPresentation ?: emptyFlow()).collectAsState(initial = false)
     var detailsSong by remember { mutableStateOf<SongItem?>(null) }
     val formatFileSize = rememberFileSizeFormatter()
     val scope = rememberCoroutineScope()
@@ -578,6 +583,10 @@ fun MobileApp(
     fun setPlayerVisible(visible: Boolean) {
         cancelVideoLookup()
         showPlayer = visible
+    }
+
+    LaunchedEffect(nativePlayerPresentationActive) {
+        if (nativePlayerPresentationActive) setPlayerVisible(false)
     }
 
     fun playVideo(videoId: String) = videoLookup.play(videoId)
@@ -911,6 +920,7 @@ fun MobileApp(
             MiniPlayerType.EXPRESSIVE -> expressiveMiniPlayerHeight()
             else -> classicMiniPlayerHeight()
         }
+    val miniPlayerDensity = LocalDensity.current.density
     var playerSheetSettled by remember { mutableStateOf(false) }
     val playbackState = playerState
     val artworkSeedColor =
@@ -950,6 +960,9 @@ fun MobileApp(
                             selectedTab == MobileRoute.EasterEgg
                     )
             val showsMiniPlayer = playbackState.currentSong != null && currentRoute != MobileRoute.Wrapped
+            LaunchedEffect(showsMiniPlayer) {
+                onNativePlayerVisibilityChanged?.invoke(showsMiniPlayer)
+            }
             val miniPlayerBackdrop = rememberContentBackdrop(Settings.shared.miniPlayerContentBlur && showsMiniPlayer)
             AdaptiveNavigationScaffold(
                 modifier = Modifier.contentBackdropSource(miniPlayerBackdrop),
@@ -1121,7 +1134,16 @@ fun MobileApp(
                                         },
                                     ).padding(bottom = floatingContentInset)
                                     .padding(bottom = if (isFloatingMiniPlayer) ModernMiniPlayerBottomSpacing else 0.dp)
-                                    .onGloballyPositioned { miniPlayerBounds = it.boundsInRoot() }
+                                    .onGloballyPositioned { coordinates ->
+                                        val bounds = coordinates.boundsInRoot()
+                                        miniPlayerBounds = bounds
+                                        onNativePlayerBoundsChanged?.invoke(
+                                            (bounds.left / miniPlayerDensity).toDouble(),
+                                            (bounds.top / miniPlayerDensity).toDouble(),
+                                            (bounds.width / miniPlayerDensity).toDouble(),
+                                            (bounds.height / miniPlayerDensity).toDouble(),
+                                        )
+                                    }
                                     .height(miniPlayerHeight),
                             )
                         }
@@ -2254,7 +2276,7 @@ fun MobileApp(
                 )
             }
 
-            if (playbackState.currentSong != null && miniPlayerBounds != null && currentRoute != MobileRoute.Wrapped) {
+            if (playbackState.currentSong != null && miniPlayerBounds != null && currentRoute != MobileRoute.Wrapped && !nativePlayerPresentationActive) {
                 var playerRootOffset by remember { mutableStateOf(Offset.Zero) }
                 BoxWithConstraints(
                     Modifier.fillMaxSize().onGloballyPositioned { playerRootOffset = it.positionInRoot() },
